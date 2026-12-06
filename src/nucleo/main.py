@@ -6,7 +6,7 @@ import os
 import threading
 import wave
 from contextlib import asynccontextmanager
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import anyio
 import httpx
@@ -35,7 +35,10 @@ HISTORIAL_MAX = 6
 MAX_CONTEXTO = 1800   # caracteres de OCR que se aceptan como contexto
 MAX_FUENTE = 700      # caracteres que se toman de cada página web
 MAX_DESCARGA = 400_000
-PROMPT_STT = "Conversación en español con una asistente llamada Seren."
+PROMPT_STT = (
+    "Conversación en español con una asistente llamada Seren. "
+    "Órdenes: dicta, termina dictado, abre, cierra, busca, lee la pantalla."
+)
 
 PERSONALIDAD = (
     "Eres Seren, una asistente virtual con forma de gatito negro con espirales "
@@ -133,6 +136,9 @@ def health(request: Request):
 
 # ------------------------------------------------------------ voz a texto
 def _transcribir(modelo, audio):
+    # Un cuarto de segundo de silencio a cada lado: Whisper entiende mejor las palabras sueltas
+    relleno = np.zeros(4000, dtype=np.float32)
+    audio = np.concatenate([relleno, audio, relleno])
     with _candado_stt:
         segmentos, _ = modelo.transcribe(
             audio,
@@ -141,7 +147,12 @@ def _transcribir(modelo, audio):
             initial_prompt=PROMPT_STT,
             condition_on_previous_text=False,
         )
-        partes = [s.text.strip() for s in segmentos if s.no_speech_prob < 0.6]
+        # Criterio de Whisper para descartar silencio: poca voz probable Y poca confianza
+        partes = [
+            s.text.strip()
+            for s in segmentos
+            if not (s.no_speech_prob > 0.6 and s.avg_logprob < -1.0)
+        ]
     return " ".join(p for p in partes if p).strip()
 
 
@@ -157,6 +168,7 @@ async def stt(request: Request):
         return {"texto": ""}
     audio = np.frombuffer(datos, dtype=np.int16).astype(np.float32) / 32768.0
     texto = await run_in_threadpool(_transcribir, modelo, audio)
+    log.info("STT (%.1f s de audio): %r", len(audio) / 16000, texto)
     return {"texto": texto}
 
 
@@ -301,10 +313,49 @@ async def interpret(frase: Frase):
 
 
 # ------------------------------------------------------------ búsqueda web
+def _buscar_wikipedia(consulta):
+    """Plan B cuando los buscadores no responden: la API de Wikipedia en español."""
+    r = httpx.get(
+        "https://es.wikipedia.org/w/api.php",
+        params={"action": "query", "list": "search", "srsearch": consulta,
+                "srlimit": 3, "format": "json", "utf8": 1},
+        headers=HEADERS_WEB,
+        timeout=8,
+    )
+    r.raise_for_status()
+    resultados = []
+    for item in r.json().get("query", {}).get("search", []):
+        titulo = item["title"]
+        resultados.append({
+            "title": titulo,
+            "href": "https://es.wikipedia.org/wiki/" + quote(titulo.replace(" ", "_")),
+            "body": BeautifulSoup(item.get("snippet", ""), "html.parser").get_text(),
+        })
+    return resultados
+
+
 def _buscar(consulta):
     from ddgs import DDGS
 
-    return DDGS().text(consulta, region="mx-es", safesearch="moderate", max_results=6)
+    ultimo_error = None
+    for region in ("mx-es", "us-en"):
+        try:
+            resultados = DDGS().text(consulta, region=region, safesearch="moderate", max_results=6)
+            if resultados:
+                return resultados
+        except Exception as error:
+            ultimo_error = error
+            log.warning("Buscador (%s) sin resultados: %r", region, error)
+    try:
+        resultados = _buscar_wikipedia(consulta)
+        if resultados:
+            return resultados
+    except Exception as error:
+        ultimo_error = error
+        log.warning("Wikipedia falló: %r", error)
+    if ultimo_error:
+        raise RuntimeError(str(ultimo_error))
+    return []
 
 
 def _extraer_texto(html):

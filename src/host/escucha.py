@@ -139,17 +139,16 @@ class Escucha(QThread):
                 f"{self._url}/stt",
                 content=pcm,
                 headers={"Content-Type": "application/octet-stream"},
-                timeout=20,
+                timeout=60,
             )
             r.raise_for_status()
             texto = r.json().get("texto", "").strip()
         except (httpx.HTTPError, ValueError) as error:
-            logging.warning("Fallo al transcribir: %s", error)
+            detalle = f"{type(error).__name__} {error}".strip()
+            logging.warning("Fallo al transcribir: %s", detalle)
             ahora = time.monotonic()
             if ahora - self._ultimo_aviso > SEGUNDOS_ENTRE_AVISOS:
                 self._ultimo_aviso = ahora
-                self.fallo.emit(
-                    E_STT, "No pude transcribir tu voz. ¿El Núcleo IA sigue encendido?"
-                )
+                self.fallo.emit(E_STT, f"No pude transcribir: {detalle[:100]}")
             return
         self.texto_reconocido.emit(texto)
