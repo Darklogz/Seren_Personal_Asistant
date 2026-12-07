@@ -59,6 +59,12 @@ BURBUJA_Y = 0.10                # altura del globo: 0 = arriba, 1 = abajo
 LOGIN_ANCHO = 230
 LOGIN_ALTO = 108
 
+# Créditos que se muestran al cerrar
+CREDITOS = (
+    "Desarrollado por: Leonardo Mondragón"
+)
+SEGUNDOS_CREDITOS = 5
+
 # Imágenes obligatorias (carpeta assets/)
 ARCHIVOS = {
     "reposo": "reposo.png",
@@ -92,6 +98,7 @@ class Mascota(QWidget):
     interrumpida = Signal()            # la agarraron: cancelar lo que esté haciendo
     microfono_alternado = Signal(bool)
     voz_alternada = Signal(bool)
+    saliendo = Signal()                # se está cerrando: detener todo
 
     _FLAGS = Qt.AlignmentFlag.AlignCenter.value | Qt.TextFlag.TextWordWrap.value
 
@@ -108,6 +115,7 @@ class Mascota(QWidget):
         self._y_burbuja = 0
 
         self._interactiva = False
+        self._saliendo = False
         self._mic_activo = True
         self._voz_activa = True
         self._arrastrando = False
@@ -255,6 +263,18 @@ class Mascota(QWidget):
             texto += f"\n{mensaje}"
         self._mostrar_temporal("error", texto, segundos)
 
+    def salir(self):
+        """Muestra los créditos unos segundos y cierra el programa."""
+        if self._saliendo:
+            return
+        self.saliendo.emit()
+        self._saliendo = True
+        self._interactiva = False
+        self._anim.stop()
+        self._set_estado("respondiendo", CREDITOS, forzar=True)
+        QTimer.singleShot(int(SEGUNDOS_CREDITOS * 1000), QApplication.quit)
+
+
     def modo_pasivo(self):
         """Tras el login: ya no le quita el foco a la ventana activa y se puede
         agarrar, arrastrar y hacer clic en ella."""
@@ -271,7 +291,9 @@ class Mascota(QWidget):
         self._set_estado(estado, texto)
         self._timer_reposo.start(int(segundos * 1000))
 
-    def _set_estado(self, estado, texto="", ajuste=None):
+    def _set_estado(self, estado, texto="", ajuste=None, forzar=False):
+        if self._saliendo and not forzar:
+            return  # mientras salen los créditos nada los reemplaza
         self._timer_puntos.stop()
         self._timer_reposo.stop()
         self._estado = estado
@@ -410,7 +432,7 @@ class Mascota(QWidget):
             voz.setChecked(self._voz_activa)
             voz.toggled.connect(self._alternar_voz)
             menu.addSeparator()
-        menu.addAction("Salir", QApplication.quit)
+        menu.addAction("Salir", self.salir)
         menu.exec(posicion)
 
     # ------------------------------------------------------------ globo

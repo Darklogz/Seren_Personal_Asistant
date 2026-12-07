@@ -185,6 +185,7 @@ class Aplicacion(QObject):
         self.mascota.clic.connect(self.alternar_chat)
         self.mascota.interrumpida.connect(self.interrumpir)
         self.mascota.microfono_alternado.connect(self.alternar_microfono)
+        self.mascota.saliendo.connect(self.al_salir)
         self.mascota.voz_alternada.connect(self.alternar_voz)
         self.chat.mensaje_enviado.connect(self.al_escribir)
         self.voz.hablando.connect(self.al_hablando)
@@ -203,6 +204,15 @@ class Aplicacion(QObject):
             self.escucha.detener()
         for hilo in self._hilos:
             hilo.wait(3000)
+
+    @Slot()
+    def al_salir(self):
+        """Se está cerrando: se corta todo (tareas, voz, micrófono, atajo y chat)."""
+        self.interrumpir()
+        self.voz.activa = False
+        self._detener_escucha()
+        self.atajo.detener()
+        self.chat.hide()
 
     # ------------------------------------------------------------ utilidades
     def _lanzar(self, hilo):
